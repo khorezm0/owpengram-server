@@ -81,3 +81,35 @@ func TestMessageReadBoundsAndCaps(t *testing.T) {
 		t.Fatalf("default history %+v %v", h, err)
 	}
 }
+
+// tweb sends top_msg_id=0 with the flag bit set for every non-topic search
+// (its serializer writes flag-optional fields whenever the value is defined,
+// and threadId defaults to 0). Zero means "no topic" and must be accepted;
+// only negative and out-of-range ids are invalid.
+func TestMediaSearchAcceptsZeroTopMsgID(t *testing.T) {
+	r := New(Config{}, Deps{}, zaptest.NewLogger(t), clock.System)
+	ctx := context.Background()
+
+	req := &tg.MessagesSearchRequest{Peer: &tg.InputPeerSelf{}, Filter: &tg.InputMessagesFilterPhotos{}}
+	req.SetTopMsgID(0)
+	mediaReq, err := r.mediaSearchRequestFromMessagesSearch(ctx, 11, req, domain.MessageFilter{})
+	if err != nil || mediaReq.TopMsgID != 0 {
+		t.Fatalf("media search top_msg_id=0 = (%+v, %v), want accepted with no topic", mediaReq, err)
+	}
+
+	req.SetTopMsgID(123)
+	mediaReq, err = r.mediaSearchRequestFromMessagesSearch(ctx, 11, req, domain.MessageFilter{})
+	if err != nil || mediaReq.TopMsgID != 123 {
+		t.Fatalf("media search top_msg_id=123 = (%+v, %v), want accepted with topic 123", mediaReq, err)
+	}
+
+	req.SetTopMsgID(-1)
+	if _, err = r.mediaSearchRequestFromMessagesSearch(ctx, 11, req, domain.MessageFilter{}); !tgerr.Is(err, "MSG_ID_INVALID") {
+		t.Fatalf("media search top_msg_id=-1 err = %v, want MSG_ID_INVALID", err)
+	}
+
+	req.SetTopMsgID(domain.MaxMessageBoxID + 1)
+	if _, err = r.mediaSearchRequestFromMessagesSearch(ctx, 11, req, domain.MessageFilter{}); !tgerr.Is(err, "MSG_ID_INVALID") {
+		t.Fatalf("media search oversized top_msg_id err = %v, want MSG_ID_INVALID", err)
+	}
+}

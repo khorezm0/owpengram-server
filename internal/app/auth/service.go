@@ -1761,20 +1761,32 @@ func (s *Service) validateBindTempAuthKey(ctx context.Context, sessionID int64, 
 		return mtcrypto.BindAuthKeyInner{}, 0, domain.TempAuthKeyBindingResult{}, ErrTempAuthKeyEmpty
 	}
 
-	if !pair.PermanentFound || pair.Permanent.ExpiresAt != 0 {
-		return mtcrypto.BindAuthKeyInner{}, 0, domain.TempAuthKeyBindingResult{}, ErrEncryptedMessageInvalid
+	if !pair.PermanentFound {
+		return mtcrypto.BindAuthKeyInner{}, 0, domain.TempAuthKeyBindingResult{}, fmt.Errorf("permanent key not found: %w", ErrEncryptedMessageInvalid)
+	}
+	if pair.Permanent.ExpiresAt != 0 {
+		return mtcrypto.BindAuthKeyInner{}, 0, domain.TempAuthKeyBindingResult{}, fmt.Errorf("permanent key has expiry %d: %w", pair.Permanent.ExpiresAt, ErrEncryptedMessageInvalid)
 	}
 
 	inner, err := decryptBindAuthKeyInner(pair.Permanent, binding.EncryptedMessage)
 	if err != nil {
-		return mtcrypto.BindAuthKeyInner{}, 0, domain.TempAuthKeyBindingResult{}, ErrEncryptedMessageInvalid
+		return mtcrypto.BindAuthKeyInner{}, 0, domain.TempAuthKeyBindingResult{}, fmt.Errorf("decrypt bind inner: %v: %w", err, ErrEncryptedMessageInvalid)
 	}
-	if inner.Nonce != binding.Nonce ||
-		inner.TempAuthKeyID != authKeyIDInt64(binding.TempAuthKeyID) ||
-		inner.PermAuthKeyID != binding.PermAuthKeyID ||
-		inner.TempSessionID != sessionID ||
-		inner.ExpiresAt != binding.ExpiresAt {
-		return mtcrypto.BindAuthKeyInner{}, 0, domain.TempAuthKeyBindingResult{}, ErrEncryptedMessageInvalid
+	switch {
+	case inner.Nonce != binding.Nonce:
+		return mtcrypto.BindAuthKeyInner{}, 0, domain.TempAuthKeyBindingResult{}, fmt.Errorf("nonce mismatch: %w", ErrEncryptedMessageInvalid)
+	case inner.TempAuthKeyID != authKeyIDInt64(binding.TempAuthKeyID):
+		return mtcrypto.BindAuthKeyInner{}, 0, domain.TempAuthKeyBindingResult{}, fmt.Errorf("temp auth key id mismatch (inner %d, connection %d): %w",
+			inner.TempAuthKeyID, authKeyIDInt64(binding.TempAuthKeyID), ErrEncryptedMessageInvalid)
+	case inner.PermAuthKeyID != binding.PermAuthKeyID:
+		return mtcrypto.BindAuthKeyInner{}, 0, domain.TempAuthKeyBindingResult{}, fmt.Errorf("perm auth key id mismatch (inner %d, request %d): %w",
+			inner.PermAuthKeyID, binding.PermAuthKeyID, ErrEncryptedMessageInvalid)
+	case inner.TempSessionID != sessionID:
+		return mtcrypto.BindAuthKeyInner{}, 0, domain.TempAuthKeyBindingResult{}, fmt.Errorf("temp session id mismatch (inner %d, request session %d): %w",
+			inner.TempSessionID, sessionID, ErrEncryptedMessageInvalid)
+	case inner.ExpiresAt != binding.ExpiresAt:
+		return mtcrypto.BindAuthKeyInner{}, 0, domain.TempAuthKeyBindingResult{}, fmt.Errorf("expires_at mismatch (inner %d, request %d): %w",
+			inner.ExpiresAt, binding.ExpiresAt, ErrEncryptedMessageInvalid)
 	}
 	if pair.Temporary.ExpiresAt <= int(time.Now().Unix()) {
 		return mtcrypto.BindAuthKeyInner{}, 0, domain.TempAuthKeyBindingResult{}, ErrTempAuthKeyEmpty

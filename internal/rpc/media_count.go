@@ -134,10 +134,15 @@ func (r *Router) mediaSearchRequestFromMessagesSearch(
 		out.SenderUserID = from.ID
 	}
 	if topMsgID, present := req.GetTopMsgID(); present {
-		if topMsgID <= 0 || topMsgID > domain.MaxMessageBoxID {
+		// tweb 对非话题搜索恒发 top_msg_id=0（flag 位照置）：0 语义上就是「无话题」。
+		// 只拒绝负数与超界，与 poll/reactions 处理器的宽容模式一致，否则 tweb 的
+		// 媒体搜索（照片/视频/文件 tab）全部报 MSG_ID_INVALID。
+		if topMsgID < 0 || topMsgID > domain.MaxMessageBoxID {
 			return domain.MediaSearchRequest{}, msgIDInvalidErr()
 		}
-		out.TopMsgID = topMsgID
+		if topMsgID > 0 {
+			out.TopMsgID = topMsgID
+		}
 	}
 	return out, nil
 }

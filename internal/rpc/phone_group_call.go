@@ -275,6 +275,10 @@ func (r *Router) onPhoneJoinGroupCall(ctx context.Context, req *tg.PhoneJoinGrou
 	if scope.call.RtmpStream {
 		return r.joinRtmpGroupCall(ctx, scope, req)
 	}
+	// 成功的 join/leave RPC 不进 INFO 日志（layer_dispatch 只记失败），排查
+	// 「观看端被莫名离会」时无法定位来源会话——在此连客户端身份一并记录。
+	r.log.Info("group call join",
+		append([]zap.Field{zap.Int64("call_id", scope.call.ID)}, r.contextLogFields(ctx)...)...)
 	joinAsChannelID, err := r.groupCallJoinAsChannelID(scope, req.JoinAs)
 	if err != nil {
 		return nil, err
@@ -394,6 +398,9 @@ func (r *Router) onPhoneLeaveGroupCall(ctx context.Context, req *tg.PhoneLeaveGr
 	if err != nil {
 		return nil, err
 	}
+	// 同上：记录 leave 的来源会话（哪个客户端/哪个 session 发出的离会）。
+	r.log.Info("group call leave",
+		append([]zap.Field{zap.Int64("call_id", scope.call.ID)}, r.contextLogFields(ctx)...)...)
 	now := int(r.clock.Now().Unix())
 	mut, err := r.deps.GroupCalls.Leave(ctx, scope.call.ID, scope.userID, now)
 	if errors.Is(err, domain.ErrGroupCallNotJoined) {

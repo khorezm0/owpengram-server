@@ -32,6 +32,9 @@ func (r *Router) onPhoneJoinGroupCallPresentation(ctx context.Context, req *tg.P
 	if !scope.call.Active() {
 		return nil, groupCallAlreadyDiscardedErr()
 	}
+	// 同主 join：记录 presentation join 的来源会话。
+	r.log.Info("group call presentation join",
+		append([]zap.Field{zap.Int64("call_id", scope.call.ID)}, r.contextLogFields(ctx)...)...)
 	// 前置：必须已通过主 join 在会（客户端也只在主 join ack 后才发本 RPC）。
 	self, found, err := r.deps.GroupCalls.Participant(ctx, scope.call.ID, scope.userID)
 	if err != nil {
@@ -100,6 +103,9 @@ func (r *Router) onPhoneLeaveGroupCallPresentation(ctx context.Context, call tg.
 	if err != nil {
 		return nil, err
 	}
+	// 同上：记录 presentation leave 的来源会话。
+	r.log.Info("group call presentation leave",
+		append([]zap.Field{zap.Int64("call_id", scope.call.ID)}, r.contextLogFields(ctx)...)...)
 	if r.deps.SFU != nil {
 		_ = r.deps.SFU.Leave(ctx, scope.call.ID, scope.userID, sfu.EndpointPresentation)
 	}

@@ -17,10 +17,11 @@ import (
 	"github.com/owpengram/owpengram-td/proto"
 	"github.com/owpengram/owpengram-td/tg"
 
-	"github.com/owpengram/owpengram-td/tlprofile"
 	"telesrv/internal/app/auth"
 	"telesrv/internal/branding"
 	"telesrv/internal/domain"
+
+	"github.com/owpengram/owpengram-td/tlprofile"
 )
 
 // devCodeLength 是开发固定验证码长度，写入 auth.sentCode 的 type.length。
@@ -225,6 +226,15 @@ func (r *Router) onAuthBindTempAuthKey(ctx context.Context, req *tg.AuthBindTemp
 		EncryptedMessage: append([]byte(nil), req.EncryptedMessage...),
 	})
 	if err != nil {
+		// bindTempAuthKeyErr 把错误折叠成协议错误码，原始原因（哪个字段/哪把钥匙校验失
+		// 败）会丢失；在此落盘，供排查客户端 PFS 绑定循环失败使用。
+		if r.log != nil {
+			r.log.Warn("bind temp auth key failed",
+				zap.String("temp_auth_key_id", fmt.Sprintf("%x", id[:])),
+				zap.Int64("perm_auth_key_id", req.PermAuthKeyID),
+				zap.Int64("session_id", sessionID),
+				zap.Error(err))
+		}
 		return false, bindTempAuthKeyErr(err)
 	}
 	permID := authKeyIDFromInt64(req.PermAuthKeyID)
