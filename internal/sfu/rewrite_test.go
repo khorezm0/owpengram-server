@@ -230,3 +230,55 @@ func TestVideoForwarderPauseAndResume(t *testing.T) {
 		t.Fatalf("resume output = %+v, want seq 101 pic 11 (continuous)", got)
 	}
 }
+
+// 源序号 16 位回绕（约 65536 包，共享屏幕十几分钟即到）后转发必须继续：
+// 旧的固定 epoch 基准比较在回绕后把每个包都判成「早于切层点」而永久丢弃，
+// 表现为屏幕共享中途永久冻结，只有重开共享（新 endpoint/forwarder）才恢复。
+// 切层点在低位序号、回绕发生在其后，正是线上场景。
+func TestVideoForwarderSurvivesSequenceWrap(t *testing.T) {
+	f := newVideoForwarder(rewriteTestPublisher())
+	now := time.Now()
+
+	// 切层到层 1（关键帧，源序号 1000）。
+	res := f.forward(1003, 1, 1, vp8Packet(t, 1003, 1000, 7000, 500, 90, true), now)
+	if res.out == nil || !res.switched {
+		t.Fatalf("layer 1 keyframe must switch: %+v", res)
+	}
+	last := parseOut(t, res.out)
+
+	// 直推到序号顶端，再跨过 65535→0 回绕继续发（步进 1000，均在横 32768 窗口内）。
+	for seq := uint16(2000); seq != 0; seq += 1000 {
+		if res = f.forward(1003, 1, 1, vp8Packet(t, 1003, seq, 9000, 600, 90, false), now); res.out == nil {
+			t.Fatalf("packet at source seq %d must be forwarded", seq)
+		}
+		last = parseOut(t, res.out)
+	}
+	seqs := []uint16{0, 1, 2, 3}
+	for i, seq := range seqs {
+		ts := uint32(7000 + 3000*(i+1))
+		res = f.forward(1003, 1, 1, vp8Packet(t, 1003, seq, ts, uint16(501+i), 90, false), now)
+		if res.out == nil {
+			t.Fatalf("packet at source seq %d (past the 16-bit wrap) must be forwarded", seq)
+		}
+		got := parseOut(t, res.out)
+		if i > 0 && int16(got.seq-last.seq) != 1 {
+			t.Fatalf("output seq must advance by 1 across the wrap: %d -> %d", last.seq, got.seq)
+		}
+		last = got
+	}
+
+	// 回绕后的重传也必须放行（反查表命中，不再依赖固定 epoch 门槛）。
+	inner := vp8Packet(t, 1003, 1, 73000, 502, 90, false)[12:]
+	res = f.forward(1004, 1, 1, rtxPacket(t, 1004, 60, 73000, 1, inner), now)
+	if res.out == nil {
+		t.Fatalf("rtx past the wrap must be forwarded")
+	}
+
+	// 回绕后，同层乱序包（比最新已接受包旧但不早于切层点）必须照常转发：
+	// 接收端 jitter buffer 负责重排；SFU 丢弃会造成反查表无法填补的输出缺口，
+	// 解码器只能等下一个关键帧，表现为高层画面反复卡死回退（线上回退现象）。
+	// 早于切层点的迟到包丢弃由 TestVideoForwarderSwitchesOnKeyframe 覆盖。
+	if res = f.forward(1003, 1, 1, vp8Packet(t, 1003, 1, 73000, 502, 90, false), now); res.out == nil {
+		t.Fatalf("reordered packet older than the newest accepted must be forwarded (jitter buffer reorders)")
+	}
+}

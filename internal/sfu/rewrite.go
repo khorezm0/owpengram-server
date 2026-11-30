@@ -46,7 +46,9 @@ type videoForwarder struct {
 	cur     int // 当前转发层（-1 = 无）
 	started bool
 
-	epochSeq uint16 // 当前层首个转发包的源序号（更早的乱序包丢弃）
+	epochExt uint32 // 本 epoch（最近一次切层）首个转发包的 32 位扩展序号
+	lastExt  uint32 // 最新已接受包的 32 位扩展序号（16 位序号展开回绕的基准）
+	extSeen  bool
 	seqOff   uint16
 	tsOff    uint32
 	picOff   uint16
@@ -138,9 +140,20 @@ func (f *videoForwarder) forward(ssrc uint32, layer, desired int, raw []byte, no
 		res.switched = true
 		f.startEpoch(layer, &hdr, raw[hlen:end], now)
 	}
-	if int16(hdr.SequenceNumber-f.epochSeq) < 0 {
+	// 16 位源序号展开成 32 位扩展序号（以最新已接受包为基准取最近解释）：
+	// 回绕自然递增，乱序自然回退。只丢弃早于切层点的同层迟到包（保护输出序与
+	// NACK 反查表）；同层乱序包照常转发——接收端 jitter buffer 本就负责重排，
+	// 丢弃它们会造成反查表无法填补的输出缺口，解码器等关键帧才恢复，表现为
+	// 高层画面反复卡死回退。旧固定 epoch 基准的写法在序号回绕后永久丢包
+	// （共享屏幕十几分钟后永久冻结），故必须用扩展序号而非固定 16 位比较。
+	ext := f.lastExt + uint32(int16(hdr.SequenceNumber-uint16(f.lastExt)))
+	if f.extSeen && ext < f.epochExt {
 		return res
 	}
+	if ext > f.lastExt {
+		f.lastExt = ext
+	}
+	f.extSeen = true
 	res.out = f.rewriteMedia(raw, hlen, end, &hdr, ssrc, now)
 	return res
 }
@@ -172,7 +185,9 @@ func (f *videoForwarder) startEpoch(layer int, hdr *rtp.Header, payload []byte, 
 		}
 	}
 	f.cur = layer
-	f.epochSeq = hdr.SequenceNumber
+	f.lastExt = uint32(hdr.SequenceNumber)
+	f.epochExt = f.lastExt
+	f.extSeen = true
 }
 
 func (f *videoForwarder) rewriteMedia(raw []byte, hlen, end int, hdr *rtp.Header, ssrc uint32, now time.Time) []byte {
@@ -197,15 +212,18 @@ func (f *videoForwarder) rewriteMedia(raw []byte, hlen, end int, hdr *rtp.Header
 	return out
 }
 
-// rewriteRTX：只放行当前层、当前 epoch 内的重传；载荷首 2 字节（原始序号）
-// 换算到输出序号空间。纯 padding 的 RTX（发布端带宽探测，SFU 已终结）丢弃。
+// rewriteRTX：只放行当前层、且本 epoch 真正转发过的包的重传（NACK 反查表命中）；
+// 载荷首 2 字节（原始序号）换算到输出序号空间。纯 padding 的 RTX（发布端带宽
+// 探测，SFU 已终结）丢弃。以反查表代替固定 epoch 序号门槛：序号回绕后旧写法
+// 会永久丢弃全部重传。
 func (f *videoForwarder) rewriteRTX(raw []byte, hlen, end int, hdr *rtp.Header, layer int) []byte {
 	if f.outRTX == 0 || layer != f.cur || end-hlen < 2 {
 		return nil
 	}
 	osn := binary.BigEndian.Uint16(raw[hlen : hlen+2])
-	if int16(osn-f.epochSeq) < 0 {
-		return nil
+	outSeq := osn + f.seqOff
+	if e := f.hist[outSeq%nackHistorySize]; !e.valid || e.outSeq != outSeq {
+		return nil // 本 epoch 未转发过该包（切层前或超出反查窗口）
 	}
 	out := make([]byte, len(raw))
 	copy(out, raw)
